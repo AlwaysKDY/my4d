@@ -1,0 +1,49 @@
+
+        # 0. 准备数据
+        b = len(depth)
+        c, h, w = depth[0].shape
+        target_h, target_w = height, width  # 12, 20
+        #print(f"[DEBUG] Target Grid: {target_h}x{target_w} = {target_h*target_w} points")
+        
+        # 1. 深度图插值
+        depth_stack = torch.stack(depth, dim=0).detach() # [B, 1, 384, 640]
+        # 插值到 [B, 1, 12, 20]
+        patch_depth = torch.nn.functional.interpolate(depth_stack, size=(target_h, target_w), mode="area")
+        # Flatten -> [B, 1, 240]
+        patch_depth = patch_depth.reshape(b, c, -1)
+        
+        # 2. 生成网格坐标 (强制使用 target_h, target_w)
+        # stride=32
+        y_loc = torch.arange(target_h, device=img_feat.device) * self.stride + self.stride // 2
+        x_loc = torch.arange(target_w, device=img_feat.device) * self.stride + self.stride // 2
+        
+        # meshgrid -> [240, 2]
+        coords = torch.stack(torch.meshgrid([y_loc, x_loc])).flatten(1).float()
+        # [240, 3] (homogenous)
+        coords = torch.cat([coords.permute(1, 0), torch.ones_like(coords.permute(1, 0)[:, 0:1])], dim=1)
+        coords = coords.permute(1, 0) # [3, 240]
+
+        def inv(m): return torch.inverse(m)
+
+        # 3. 反投影 [B, 3, 3] @ [3, 240] -> [B, 3, 240]
+        p_cam = (inv(K.float()) @ coords.float()) * patch_depth
+        p_cam = torch.cat([p_cam, torch.ones_like(p_cam[:, 0:1, :])], dim=1) # [B, 4, 240]
+        p_lidar = (inv(lidar2cam) @ p_cam)[:, 0:3, :] # [B, 3, 240]
+        
+        # xyz shape: [B, 240, 3]
+        xyz = p_lidar.transpose(1, 2)
+        
+        #print(f"[DEBUG] Generated XYZ shape: {xyz.shape}")
+        if xyz.shape[1] != 240:
+             raise RuntimeError(f"FATAL: XYZ points still {xyz.shape[1]}!")
+
+        # 4. 编码 + 投影
+        img_pos3d = self.position_embedding_3d(xyz) 
+        #print(f"[DEBUG] PosEmbed output: {img_pos3d.shape}") # Expect [B, 240, 51]
+        
+        img_pos3d = self.pos_proj(img_pos3d)
+        #print(f"[DEBUG] Proj output: {img_pos3d.shape}") # Expect [B, 240, 256]
+        
+        # 5. Reshape [6, 240, 256] -> [1, 6, 256, 12, 20]
+        img_pos3d = img_pos3d.permute(0, 2, 1).reshape(Bz, num_views, num_channels, height, width)
+        # =======================================================

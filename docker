@@ -1,0 +1,17 @@
+docker run -itd \
+    --name w4d_final \
+    --gpus all \
+    --shm-size=16g \
+    --user 1004:1005 \
+    -e HOME=/tmp \
+    -v /data/ehg1sgh/World4Drive:/workspace/w4d \
+    -v /data/ehg1sgh/dataset/data:/workspace/w4d/data \
+    -w /workspace/w4d \
+    w4d:fixed_uniad_half  \
+    /bin/bash
+
+docker exec -it w4d_final /bin/bash
+
+docker commit -m "fixed halfway use uniadv2" adcbc269c78e w4d:fixed_uniad_half
+
+python tools/train.py projects/configs/w4d/default.py --work-dir work_dirs/w4d_run --no-validate
